@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Eaglercraft Options Editor</title>
+<style>
+body { background:#0f1115; color:#eee; font-family:sans-serif; margin:0; padding:20px; }
+h1 { margin-top:0; }
+section { background:#181b22; padding:14px; border-radius:8px; margin-bottom:14px; }
+.row { display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap; }
+input[type=text] { flex:1; padding:6px; border-radius:4px; border:1px solid #333; background:#0f1115; color:#fff; }
+label { display:flex; align-items:center; gap:6px; }
+button { padding:6px 10px; border:none; border-radius:4px; background:#2563eb; color:#fff; cursor:pointer; }
+button.danger { background:#b91c1c; }
+</style>
+</head>
+<body>
+
+<h1>EaglercraftXOpts Editor</h1>
+<input type="file" id="fileInput" accept=".html">
+<p id="status"><small>No file loaded</small></p>
+
+<div id="editor" style="display:none">
+
+<section>
+<h3>Page</h3>
+<div class="row"><input id="tabTitle" placeholder="Tab title"></div>
+<div class="row"><input id="faviconURL" placeholder="Favicon URL"></div>
+</section>
+
+<section>
+<h3>Flags</h3>
+<div id="flags"></div>
+</section>
+
+<section>
+<h3>Servers</h3>
+<div id="servers"></div>
+<button onclick="addServer()">Add Server</button>
+</section>
+
+<section>
+<h3>Relays</h3>
+<div id="relays"></div>
+<button onclick="addRelay()">Add Relay</button>
+</section>
+
+<button onclick="exportHTML()">Export HTML</button>
+
+</div>
+
+<script>
+"use strict";
+
+/* ========= CANONICAL FLAG LIST ========= */
+const ALL_FLAGS = {
+  enableMinceraft: false,
+  allowUpdateDL: false,
+  allowFNAWSkins: false,
+  autoFixLegacyStyleAttr: true,
+  allowBootMenu: false,
+  forceProfanityFilter: true,
+  enforceVSync: true,
+  allowServerRedirects: true
+};
+
+/* ========= STATE ========= */
+let originalHTML = "";
+let blockRange = null;
+let flags = {};
+let servers = [];
+let relays = [];
+let expressions = {};
+let tabTitle = "";
+let faviconURL = "";
+
+/* ========= ELEMENTS ========= */
+const fileInput = document.getElementById("fileInput");
+const status = document.getElementById("status");
+const editor = document.getElementById("editor");
+const flagsDiv = document.getElementById("flags");
+const serversDiv = document.getElementById("servers");
+const relaysDiv = document.getElementById("relays");
+
+/* ========= LOAD FILE ========= */
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files[0];
+  if(!file) return;
+  originalHTML = await file.text();
+
+  // title
+  const t = originalHTML.match(/<title>([^<]*)<\/title>/);
+  tabTitle = t ? t[1] : "";
+  document.getElementById("tabTitle").value = tabTitle;
+
+  // favicon
+  const f = originalHTML.match(/<link[^>]*rel=["']icon["'][^>]*href=["']([^"']+)/);
+  faviconURL = f ? f[1] : "";
+  document.getElementById("faviconURL").value = faviconURL;
+
+  // locate block
+  const start = originalHTML.indexOf("window.eaglercraftXOpts");
+  if(start === -1){ status.textContent="eaglercraftXOpts not found"; return; }
+
+  let depth=0, str=null, esc=false;
+  let i = originalHTML.indexOf("{", start);
+  const blockStart = i;
+  for(; i<originalHTML.length; i++){
+    const c = originalHTML[i];
+    if(str){ if(esc) esc=false; else if(c==="\\") esc=true; else if(c===str) str=null; continue; }
+    if(c==="\""||c=="'"){ str=c; continue; }
+    if(c==="{") depth++;
+    if(c==="}") depth--;
+    if(depth===0) break;
+  }
+  blockRange = [blockStart, i+1];
+  const block = originalHTML.slice(blockStart, i+1);
+
+  /* ========= FLAGS ========= */
+  flags = {...ALL_FLAGS};
+  for(const m of block.matchAll(/(\w+):\s*(true|false)/g)){
+    if(m[1] in flags) flags[m[1]] = m[2]==="true";
+  }
+
+  /* ========= EXPRESSIONS ========= */
+  expressions = {};
+  for(const m of block.matchAll(/(container|assetsURI|worldsDB):\s*([^,\n}]+)/g)){
+    expressions[m[1]] = m[2].trim();
+  }
+
+  /* ========= SERVERS ========= */
+  servers = [];
+  const sm = block.match(/servers:\s*\[([\s\S]*?)\]/);
+  if(sm){
+    for(const m of sm[1].matchAll(/\{[^}]*addr:\s*["']([^"']+)["'][^}]*name:\s*["']([^"']+)["'][^}]*hideAddr:\s*(true|false)/g)){
+      servers.push({addr:m[1], name:m[2], hideAddr:m[3]==="true"});
+    }
+  }
+
+  /* ========= RELAYS ========= */
+  relays = [];
+  const rm = block.match(/relays:\s*\[([\s\S]*?)\]/);
+  if(rm){
+    for(const m of rm[1].matchAll(/\{[^}]*addr:\s*["']([^"']+)["'][^}]*comment:\s*["']([^"']+)["'][^}]*primary:\s*([^}]+)/g)){
+      relays.push({addr:m[1], comment:m[2], primary:m[3].trim()});
+    }
+  }
+
+  renderFlags();
+  renderServers();
+  renderRelays();
+  editor.style.display="block";
+  status.textContent="Loaded successfully";
+});
+
+/* ========= RENDER ========= */
+function renderFlags(){
+  flagsDiv.innerHTML="";
+  for(const k in flags){
+    flagsDiv.innerHTML += `<label><input type="checkbox" data-k="${k}" ${flags[k]?"checked":""}>${k}</label>`;
+  }
+}
+
+function renderServers(){
+  serversDiv.innerHTML="";
+  servers.forEach((s,i)=>{
+    serversDiv.innerHTML += `
+    <div class="row">
+      <input value="${s.addr}">
+      <input value="${s.name}">
+      <label><input type="checkbox" ${s.hideAddr?"checked":""}>Hide Addr</label>
+      <button class="danger" onclick="servers.splice(${i},1);renderServers()">✕</button>
+    </div>`;
+  });
+}
+function addServer(){ servers.push({addr:"",name:"",hideAddr:true}); renderServers(); }
+
+function renderRelays(){
+  relaysDiv.innerHTML="";
+  relays.forEach((r,i)=>{
+    relaysDiv.innerHTML += `
+    <div class="row">
+      <input value="${r.addr}">
+      <input value="${r.comment}">
+      <label><input type="radio" name="primary" ${r.primary.includes("relayId")?"checked":""}>Primary</label>
+      <button class="danger" onclick="relays.splice(${i},1);renderRelays()">✕</button>
+    </div>`;
+  });
+}
+function addRelay(){ relays.push({addr:"",comment:"",primary:"false"}); renderRelays(); }
+
+/* ========= EXPORT ========= */
+function exportHTML(){
+  document.querySelectorAll("#flags input").forEach(i=>flags[i.dataset.k]=i.checked);
+
+  document.querySelectorAll("#servers .row").forEach((r,i)=>{
+    servers[i].addr=r.children[0].value;
+    servers[i].name=r.children[1].value;
+    servers[i].hideAddr=r.children[2].children[0].checked;
+  });
+
+  document.querySelectorAll("#relays .row").forEach((r,i)=>{
+    relays[i].addr=r.children[0].value;
+    relays[i].comment=r.children[1].value;
+    relays[i].primary=r.children[2].children[0].checked ? `relayId === ${i}` : "false";
+  });
+
+  let out = "window.eaglercraftXOpts = {\n";
+  for(const k in flags) out+=`  ${k}: ${flags[k]},\n`;
+  for(const k in expressions) out+=`  ${k}: ${expressions[k]},\n`;
+  out+="  servers: [\n";
+  servers.forEach(s=>out+=`    { addr: "${s.addr}", name: "${s.name}", hideAddr: ${s.hideAddr} },\n`);
+  out+="  ],\n  relays: [\n";
+  relays.forEach(r=>out+=`    { addr: "${r.addr}", comment: "${r.comment}", primary: ${r.primary} },\n`);
+  out+="  ]\n};\n";
+
+  let html = originalHTML.slice(0,blockRange[0]) + out + originalHTML.slice(blockRange[1]);
+
+  const title = document.getElementById("tabTitle").value.trim();
+  const icon = document.getElementById("faviconURL").value.trim();
+
+  if(title) html = html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+  if(icon){
+    html = html.match(/rel=["']icon["']/)
+      ? html.replace(/<link[^>]*rel=["']icon["'][^>]*>/, `<link rel="icon" href="${icon}">`)
+      : html.replace("</head>", `<link rel="icon" href="${icon}">\n</head>`);
+  }
+
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([html],{type:"text/html"}));
+  a.download="eaglercraft-edited.html";
+  a.click();
+}
+</script>
+</body>
+</html>
